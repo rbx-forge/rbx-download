@@ -147,13 +147,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     // the consent prompt, the refusals and the stderr notice are the shared
     // ones rather than a second copy of them.
     let http = Http::new(CONNECT_TIMEOUT, READ_TIMEOUT, RetryPolicy::default())?;
-    let cookie_header = match source {
+    let cookie = match source {
         Source::Public => rbx_core::env::resolve_cookie(
             cli.cookie.as_deref(),
             cli.no_auto_cookie,
             cli.auto_cookie,
-        )
-        .map(|c| format!(".ROBLOSECURITY={c}")),
+        ),
         Source::Cloud => None,
     };
     let api_key =
@@ -171,7 +170,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let ctx = Ctx {
         http,
         hosts: Hosts::default(),
-        cookie_header,
+        cookie,
         api_key,
         source,
         output: cli.output,
@@ -495,6 +494,9 @@ mod http {
                     request = request.header(name, value);
                 }
                 let response = request.send().await.map_err(reqwest::Error::without_url)?;
+                // Before the redirect is read: Roblox may rotate the cookie on
+                // the answer that sends the download to the CDN.
+                rbx_core::cookie::observe(&response);
                 answered_elsewhere.set(url.origin() != origin);
                 if !response.status().is_redirection() {
                     return Ok(response);
@@ -525,7 +527,9 @@ mod http {
 struct Ctx {
     http: Http,
     hosts: Hosts,
-    cookie_header: Option<String>,
+    /// The `.ROBLOSECURITY` value the run resolved. The header is built from
+    /// it per request, so a value Roblox rotated during the run is the one sent.
+    cookie: Option<String>,
     api_key: Option<String>,
     source: Source,
     output: PathBuf,
@@ -592,7 +596,9 @@ async fn download_bytes(ctx: &Ctx, id: u64, version: Option<u64>) -> Result<Vec<
         Source::Public => {
             let delivery = &ctx.hosts.delivery;
             let url = delivery.join(&format!("/v1/asset/?id={id}"));
-            let resp = ctx.http.get(&url, cookie(ctx), &PUBLIC_DELIVERY).await?;
+            let header = cookie_header(ctx);
+            let credential = header.as_deref().map(|value| ("cookie", value));
+            let resp = ctx.http.get(&url, credential, &PUBLIC_DELIVERY).await?;
             let is_json = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -662,16 +668,19 @@ fn public_refusal(body: &[u8]) -> Option<String> {
 /// The public endpoint's refusal when its JSON body names no reason.
 const NOT_AVAILABLE: &str = "asset not available (may be private or moderated)";
 
-/// The `Cookie` header for [`Http::get`], when the run has a session.
-fn cookie(ctx: &Ctx) -> Option<(&str, &str)> {
-    ctx.cookie_header.as_deref().map(|value| ("cookie", value))
+/// The `Cookie` header value for [`Http::get`], when the run has a session,
+/// with the value Roblox last rotated it to.
+fn cookie_header(ctx: &Ctx) -> Option<String> {
+    ctx.cookie.as_deref().map(rbx_core::session::cookie_header)
 }
 
 /// Fetch `(Name, AssetTypeId)` from the economy details endpoint.
 async fn fetch_details(ctx: &Ctx, id: u64) -> Result<(Option<String>, Option<i64>)> {
     let economy = &ctx.hosts.economy;
     let url = economy.join(&format!("/v2/assets/{id}/details"));
-    let resp = ctx.http.get(&url, cookie(ctx), &ECONOMY_DETAILS).await?;
+    let header = cookie_header(ctx);
+    let credential = header.as_deref().map(|value| ("cookie", value));
+    let resp = ctx.http.get(&url, credential, &ECONOMY_DETAILS).await?;
     let v = resp.json().await?;
     let name = v.get("Name").and_then(|n| n.as_str()).map(str::to_string);
     let type_id = v.get("AssetTypeId").and_then(|t| t.as_i64());
@@ -1052,7 +1061,7 @@ mod tests {
                 delivery: ApiBase::new(base),
                 economy: ApiBase::new(base),
             },
-            cookie_header: None,
+            cookie: None,
             api_key: api_key.map(str::to_string),
             source,
             output: PathBuf::from("."),
@@ -1484,7 +1493,7 @@ mod tests {
             .mount(&cdn)
             .await;
         let ctx = Ctx {
-            cookie_header: Some(".ROBLOSECURITY=c".to_string()),
+            cookie: Some("c".to_string()),
             ..ctx(&delivery, Source::Public, None)
         };
 
@@ -1493,6 +1502,46 @@ mod tests {
             panic!("the CDN was asked once");
         };
         assert!(request.headers.get("cookie").is_none());
+    }
+
+    /// Roblox may rotate the cookie on the redirect to the CDN. The next
+    /// download sends the new value, not the one the run started with.
+    #[tokio::test]
+    async fn a_cookie_rotated_on_the_redirect_is_sent_by_the_next_download() {
+        let delivery = MockServer::start().await;
+        let cdn = MockServer::start().await;
+        let blob = format!("{}/blob", cdn.uri());
+        Mock::given(method("GET"))
+            .and(path("/v1/asset/"))
+            .and(header("cookie", ".ROBLOSECURITY=before-rotation"))
+            .respond_with(redirect_to(blob.clone()).append_header(
+                "set-cookie",
+                ".ROBLOSECURITY=after-rotation; path=/; HttpOnly",
+            ))
+            .expect(1)
+            .mount(&delivery)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/asset/"))
+            .and(header("cookie", ".ROBLOSECURITY=after-rotation"))
+            .respond_with(redirect_to(blob))
+            .expect(1)
+            .mount(&delivery)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/blob"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"bytes".to_vec()))
+            .mount(&cdn)
+            .await;
+        // Resolution holds the run's cookie; the only test here that resolves one.
+        let cookie = rbx_core::env::resolve_cookie(Some("before-rotation"), true, false);
+        let ctx = Ctx {
+            cookie,
+            ..ctx(&delivery, Source::Public, None)
+        };
+
+        assert_eq!(download_bytes(&ctx, 42, None).await.unwrap(), b"bytes");
+        assert_eq!(download_bytes(&ctx, 43, None).await.unwrap(), b"bytes");
     }
 
     /// A redirect that stays on the host keeps the credential, so a moved
@@ -1513,7 +1562,7 @@ mod tests {
             .mount(&server)
             .await;
         let ctx = Ctx {
-            cookie_header: Some(".ROBLOSECURITY=c".to_string()),
+            cookie: Some("c".to_string()),
             ..ctx(&server, Source::Public, None)
         };
 
@@ -1542,7 +1591,7 @@ mod tests {
             .mount(&delivery)
             .await;
         let ctx = Ctx {
-            cookie_header: Some(".ROBLOSECURITY=c".to_string()),
+            cookie: Some("c".to_string()),
             ..ctx(&delivery, Source::Public, None)
         };
 
