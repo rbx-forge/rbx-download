@@ -78,7 +78,7 @@ The public backend fetches most publicly available assets without auth. A cookie
 
 A `.ROBLOSECURITY` cookie is a full-account credential: more powerful than any API key, and not revocable per tool. So it is only ever used on the public backend, and only in this order:
 
-1. `--cookie` or `RBX_COOKIE`, a value you chose.
+1. `--cookie` or `RBX_COOKIE`, a value you chose. An empty `RBX_COOKIE=` means no cookie and stops here: Studio is not looked up.
 2. A signed-in Roblox Studio on this machine, **if you say yes**. An interactive run asks once; a run with nowhere to ask (CI, a pipe, a cron job) refuses and says so. `--auto-cookie` is the standing yes, `--no-auto-cookie` the standing no.
 
 When the Studio session is used, a line on stderr says so. The cookie is sent to two hosts, `assetdelivery` for the bytes and `economy` for the asset type behind the filename, and never written to disk.

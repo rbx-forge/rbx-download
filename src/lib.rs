@@ -1534,6 +1534,38 @@ mod tests {
         assert!(request.headers.get("cookie").is_none());
     }
 
+    /// `RBX_COOKIE=` is "no cookie". It used to resolve to an empty value,
+    /// sent as `.ROBLOSECURITY=` with nothing after it. Even with the standing
+    /// yes, it keeps Studio out too.
+    #[tokio::test]
+    async fn an_empty_cookie_sends_no_cookie_header() {
+        let delivery = MockServer::start().await;
+        let cdn = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/asset/"))
+            .respond_with(redirect_to(format!("{}/blob", cdn.uri())))
+            .mount(&delivery)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/blob"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"bytes".to_vec()))
+            .mount(&cdn)
+            .await;
+        let _lock = rbx_core::cookie::test_lock();
+        let cookie = rbx_core::env::resolve_cookie(Some(""), false, true);
+        assert!(cookie.is_none());
+        let ctx = Ctx {
+            cookie,
+            ..ctx(&delivery, Source::Public, None)
+        };
+
+        assert_eq!(download_bytes(&ctx, 42, None).await.unwrap(), b"bytes");
+        let [request] = &requests_for(&delivery, "/v1/asset/").await[..] else {
+            panic!("the delivery host was asked once");
+        };
+        assert!(request.headers.get("cookie").is_none());
+    }
+
     /// Roblox may rotate the cookie on the redirect to the CDN. The next
     /// download sends the new value, not the one the run started with.
     #[tokio::test]
