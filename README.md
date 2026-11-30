@@ -83,6 +83,8 @@ A `.ROBLOSECURITY` cookie is a full-account credential: more powerful than any A
 
 When the Studio session is used, a line on stderr says so. The cookie is sent to two hosts, `assetdelivery` for the bytes and `economy` for the asset type behind the filename, and never written to disk.
 
+Roblox may answer with a new cookie value. The rest of the run then sends the new one, kept in memory only, and one warning on stderr says that the stored cookie will expire: replace `RBX_COOKIE` (or what you pass to `--cookie`), or sign in to Studio again if it came from there.
+
 ## Filenames
 
 Files are saved as `<id>_<sanitized name>.<ext>` (or `<id>.<ext>` when the name is unavailable). The extension comes from the asset's `AssetTypeId` via the economy details endpoint, unless `--type` was given, in which case no metadata lookup happens at all. A type nobody has measured is saved as `.bin` rather than under a plausible guess.
