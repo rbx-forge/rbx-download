@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-30
+
 ### Fixed
 
 - **`RBX_API_KEY` set but empty, or only whitespace, is no key.** It picked the Open Cloud backend, which Roblox then refused with a 401 "Missing API Key Header". The public backend stays the default, as with no key at all, and `--asset-version` asks for a key by name.
