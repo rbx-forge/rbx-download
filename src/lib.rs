@@ -117,6 +117,19 @@ enum Source {
     Cloud,
 }
 
+/// Backend selection: `--public` forces public; otherwise a key (or
+/// `--asset-version`) means the caller wants Open Cloud. `api_key` is the key
+/// really given, an empty one already dropped.
+fn pick_source(public: bool, asset_version: Option<u64>, api_key: Option<&str>) -> Source {
+    if public {
+        Source::Public
+    } else if asset_version.is_some() || api_key.is_some() {
+        Source::Cloud
+    } else {
+        Source::Public
+    }
+}
+
 pub async fn run(cli: Cli) -> Result<()> {
     let mut ids = cli.ids.clone();
     if let Some(path) = &cli.file {
@@ -126,15 +139,11 @@ pub async fn run(cli: Cli) -> Result<()> {
         bail!("No asset ids given. Pass ids positionally or via --file <path>.");
     }
 
-    // Backend selection: --public forces public; otherwise an available API
-    // key (or --asset-version) means the caller wants Open Cloud.
-    let source = if cli.public {
-        Source::Public
-    } else if cli.asset_version.is_some() || cli.api_key.is_some() {
-        Source::Cloud
-    } else {
-        Source::Public
-    };
+    // An empty or blank key is no key: `RBX_API_KEY=` sets the variable
+    // without giving one, and taken as a key it picked the cloud backend,
+    // which Roblox then refused with a 401.
+    let given_key = rbx_core::api::present_api_key(cli.api_key.as_deref());
+    let source = pick_source(cli.public, cli.asset_version, given_key);
 
     if cli.asset_version.is_some() && ids.len() != 1 {
         bail!("--asset-version targets a single asset; pass exactly one id.");
@@ -157,7 +166,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     };
     let api_key =
         match source {
-            Source::Cloud => Some(cli.api_key.clone().context(
+            Source::Cloud => Some(given_key.map(str::to_string).context(
                 "the cloud backend needs an Open Cloud key (--api-key or RBX_API_KEY).",
             )?),
             Source::Public => None,
@@ -2019,6 +2028,20 @@ mod tests {
 
         let cli = Cli::try_parse_from(["rbx-download", "42", "--asset-version", "3"]).unwrap();
         assert_eq!(cli.asset_version, Some(3));
+    }
+
+    /// `RBX_API_KEY=` set without a value is no key: the public backend stays
+    /// the default instead of a cloud request sent with an empty key.
+    #[test]
+    fn an_empty_or_blank_key_does_not_pick_the_cloud_backend() {
+        for blank in ["", " ", "\t\n"] {
+            let key = rbx_core::api::present_api_key(Some(blank));
+            assert_eq!(pick_source(false, None, key), Source::Public, "{blank:?}");
+            assert_eq!(pick_source(false, Some(3), key), Source::Cloud, "{blank:?}");
+        }
+        let key = rbx_core::api::present_api_key(Some("aaaaBBBB"));
+        assert_eq!(pick_source(false, None, key), Source::Cloud);
+        assert_eq!(pick_source(true, None, key), Source::Public);
     }
 
     /// The two cookie flags are opposites, and asking for both is refused

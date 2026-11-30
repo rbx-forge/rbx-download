@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`RBX_API_KEY` set but empty, or only whitespace, is no key.** It picked the Open Cloud backend, which Roblox then refused with a 401 "Missing API Key Header". The public backend stays the default, as with no key at all, and `--asset-version` asks for a key by name.
+- Built on rbx-core 0.5.1: a `Set-Cookie` that deletes the session cookie with its expiry time glued to the zone (`00:00:00GMT`) is no longer taken for a rotation.
+
 ## [0.4.0] - 2026-11-30
 
 ### Changed
