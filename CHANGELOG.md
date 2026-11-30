@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-30
+
+### Fixed
+
+- **`RBX_COOKIE=` (or `--cookie ""`) sends no cookie.** Built on rbx-core 0.5.2: an empty or blank value is no cookie, as documented, and still keeps a signed-in Studio out. It used to go out as a `.ROBLOSECURITY=` header with no value.
+
 ## [0.4.1] - 2026-11-30
 
 ### Fixed
